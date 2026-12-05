@@ -1,0 +1,228 @@
+name: hermes-agent
+tags:
+- user
+description: Self-improving personal AI agent with memory, skills, scheduled jobs, a web dashboard and a multi-platform chat gateway.
+schema_version: 1
+version: "{{ version }}"
+api_version: v1
+requirements:
+  core:
+    from_version: 0.0.0
+imports:
+  var_default_cores:
+    element: $core
+    kind: resource
+    link: $core.vs.variables.$default_cores
+  var_default_ram:
+    element: $core
+    kind: resource
+    link: $core.vs.variables.$default_ram
+  core_lb:
+    element: $core
+    kind: resource
+    link: $core.network.lb.$core_lb
+resources:
+  $core.compute.nodes:
+    hermes_agent_node:
+      name: hermes-agent
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      cores: $hermes-agent.imports.$var_default_cores:value
+      ram: $hermes-agent.imports.$var_default_ram:value
+      disk_spec:
+        kind: disks
+        disks:
+        - size: 12
+          image: "{{ images.hermes_agent }}"
+          label: root
+        - size: $core.vs.variables.$hermes_agent_data_disk_size:value
+          label: data
+  $core.vs.variables:
+    hermes_agent_realm_ingress_ipv4:
+      name: hermes_agent_realm_ingress_ipv4
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      setter:
+        kind: selector
+        selector_strategy: latest
+    hermes_agent_realm_public_scheme:
+      name: hermes_agent_realm_public_scheme
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      setter:
+        kind: selector
+        selector_strategy: latest
+    hermes_agent_data_disk_size:
+      name: hermes_agent_data_disk_size
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      setter:
+        kind: selector
+        selector_strategy: latest
+  $core.vs.values:
+    hermes_agent_realm_ingress_ipv4:
+      name: hermes_agent_realm_ingress_ipv4
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      variable: $core.vs.variables.$hermes_agent_realm_ingress_ipv4:uuid
+      value: 10.20.0.2
+    hermes_agent_realm_public_scheme:
+      name: hermes_agent_realm_public_scheme
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      variable: $core.vs.variables.$hermes_agent_realm_public_scheme:uuid
+      value: https
+    hermes_agent_data_disk_size:
+      name: hermes-agent data disk size
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      value: 10
+      variable: $core.vs.variables.$hermes_agent_data_disk_size:uuid
+  $core.config.configs:
+    hermes_agent_env:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      path: /etc/hermes-agent/hermes-agent.env
+      target:
+        kind: node
+        node: $core.compute.nodes.$hermes_agent_node:uuid
+      on_change:
+        kind: shell
+        command: systemctl restart 'exordos_srv_hermes-agent-*'
+      body:
+        kind: text
+        content: |
+          f"
+          # External domain for the web dashboard; null means the realm's default published address.
+          # domain: the deployer's own domain - none yet; the address the realm publishes the application at is EXORDOS_PUBLIC_URL.
+          # State directory: SQLite stores, sessions, memories, skills, cron jobs, logs, config.yaml and .env.
+          HERMES_HOME=/var/lib/hermes-agent
+          # Node binary used to run the prebuilt TUI bundle at runtime.
+          HERMES_NODE=/opt/exordos-node/bin/node
+          # Prebuilt TUI bundle directory (contains dist/entry.js); used by hermes --tui
+          # and the dashboard terminal. Absolute: the services run from the state dir,
+          # and the app resolves this relative to the process cwd.
+          HERMES_TUI_DIR=/opt/hermes-agent/build/tui
+          # Timezone for cron schedules, default model id and provider (HERMES_TIMEZONE,
+          # HERMES_INFERENCE_MODEL, HERMES_INFERENCE_PROVIDER): left out on purpose - an
+          # empty line is a value, not unset. The operator sets them in
+          # $HERMES_HOME/config.yaml or $HERMES_HOME/.env (hermes model / hermes config).
+          # Dashboard built-in basic-auth username; required with the password to pass the non-loopback auth gate.
+          HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin
+          # LLM provider keys (the plan's vendor dependency): deliberately absent. The
+          # agent needs exactly one provider key (OPENROUTER_API_KEY, OPENAI_API_KEY,
+          # ANTHROPIC_API_KEY, GOOGLE_API_KEY, ...) and starts fine without one; a
+          # generated placeholder would pose as a configured provider. The operator
+          # supplies their real key through the application's own configuration:
+          # $HERMES_HOME/.env on the data disk (loaded with override=True, it wins over
+          # the process environment) or the dashboard's settings.
+          # Switched off (the plan's dependencies): Shared-metrics telemetry and OTLP export.
+          # HERMES_TELEMETRY_ENDPOINT: left unset - off without it (shared metrics are also
+          # consent-gated off in the seeded config.yaml).
+          # OTEL_EXPORTER_OTLP_ENDPOINT: left unset - off without it.
+          # Switched off (the plan's dependencies): Chat platform integrations (Telegram, Discord, Slack, WhatsApp, Teams, email).
+          # TELEGRAM_BOT_TOKEN: left unset - off without it.
+          # DISCORD_BOT_TOKEN: left unset - off without it.
+          # SLACK_BOT_TOKEN: left unset - off without it.
+          # EMAIL_ADDRESS: left unset - off without it.
+          # GATEWAY_ALLOW_ALL_USERS stays unset: user allowlists remain deny-by-default.
+          # Switched off (the plan's dependencies): Nous Portal (hosted portal, remote config, dashboard OAuth login).
+          # HERMES_CONFIG_BACKEND: left unset - off without it.
+          # HERMES_DASHBOARD_OAUTH_CLIENT_ID: left unset - off without it.
+          # The dashboard's public address: cookies, absolute URLs and the Host/Origin
+          # guards take it from the realm's published URL.
+          HERMES_DASHBOARD_PUBLIC_URL='{$core.vs.variables.$hermes_agent_realm_public_scheme:value}://{$core.dns.domains.records.$hermes_agent_dns:full_name}'
+          # The dashboard's own secrets: the HMAC key for session tokens (without it
+          # logouts happen on every restart) and the admin password (username admin).
+          HERMES_DASHBOARD_BASIC_AUTH_SECRET='{$core.secret.passwords.$hermes_agent_secret_hermes_dashboard_basic_auth_secret:value}'
+          HERMES_DASHBOARD_BASIC_AUTH_PASSWORD='{$core.secret.passwords.$hermes_agent_secret_hermes_dashboard_basic_auth_password:value}'
+          # The address users open the application at, as the realm publishes it: its base URL, allowed hosts and origins.
+          EXORDOS_PUBLIC_URL='{$core.vs.variables.$hermes_agent_realm_public_scheme:value}://{$core.dns.domains.records.$hermes_agent_dns:full_name}'
+          "
+  $core.em.services:
+    hermes_agent_gateway:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      name: hermes-agent-gateway
+      path: /opt/hermes-agent/exordos/images/run.sh /var/lib/hermes-agent hermes gateway run
+      user: root
+      target:
+        kind: node
+        node: $core.compute.nodes.$hermes_agent_node:uuid
+      service_type:
+        kind: simple
+        count: 1
+      target_status: enabled
+    hermes_agent_dashboard:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      name: hermes-agent-dashboard
+      path: /opt/hermes-agent/exordos/images/run.sh /var/lib/hermes-agent hermes dashboard --host 0.0.0.0 --port 9119 --no-open --skip-build
+      user: root
+      target:
+        kind: node
+        node: $core.compute.nodes.$hermes_agent_node:uuid
+      service_type:
+        kind: simple
+        count: 1
+      target_status: enabled
+  $hermes-agent.imports.$core_lb.backend_pools:
+    hermes_agent_ui_pool:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      parent: $hermes-agent.imports.$core_lb:uuid
+      endpoints:
+      - kind: host
+        host: $core.compute.nodes.$hermes_agent_node:default_network:ipv4
+        port: 9119
+        weight: 1
+  $core.dns.domains.records:
+    hermes_agent_dns:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      domain: b8617d7e-7ad0-4bd3-9cf4-4ee2b7a886b8
+      type: A
+      record:
+        kind: A
+        name: hermes-agent
+        address: $core.vs.variables.$hermes_agent_realm_ingress_ipv4:value
+  $hermes-agent.imports.$core_lb.vhosts:
+    hermes_agent_http:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      parent: $hermes-agent.imports.$core_lb:uuid
+      domains:
+      - $core.dns.domains.records.$hermes_agent_dns:full_name
+      protocol: http
+      port: 80
+  $core.network.lb.$core_lb.vhosts.$hermes_agent_http.routes:
+    hermes_agent_ui_route:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      parent: $core.network.lb.$core_lb.vhosts.$hermes_agent_http:uuid
+      condition:
+        kind: prefix
+        value: /
+        allowed_ips:
+        - 0.0.0.0/0
+        actions:
+        - kind: backend
+          pool: $core.network.lb.$core_lb.backend_pools.$hermes_agent_ui_pool:uuid
+          protocol:
+            kind: http
+        modifiers:
+        - kind: auto_header
+          headers:
+          - Host
+          - X-Forwarded-For
+          - X-Forwarded-Port
+          - X-Forwarded-Proto
+          - X-Forwarded-Prefix
+  $core.secret.passwords:
+    hermes_agent_secret_hermes_dashboard_basic_auth_secret:
+      name: hermes_agent_secret_hermes_dashboard_basic_auth_secret
+      description: hermes-agent HERMES_DASHBOARD_BASIC_AUTH_SECRET
+      constructor:
+        kind: plain
+      method: AUTO_HEX
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+    hermes_agent_secret_hermes_dashboard_basic_auth_password:
+      name: hermes_agent_secret_hermes_dashboard_basic_auth_password
+      description: hermes-agent HERMES_DASHBOARD_BASIC_AUTH_PASSWORD
+      constructor:
+        kind: plain
+      method: AUTO_HEX
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+exports:
+  var_hermes_agent_realm_ingress_ipv4:
+    link: $core.vs.variables.$hermes_agent_realm_ingress_ipv4
+  var_hermes_agent_realm_public_scheme:
+    link: $core.vs.variables.$hermes_agent_realm_public_scheme
+  elementizer_publication_pool_hermes_agent_ui_pool:
+    link: $core.network.lb.$core_lb.backend_pools.$hermes_agent_ui_pool
